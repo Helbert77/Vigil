@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '@/integrations/supabase/client';
-import { useTheme } from '@/hooks/useTheme';
+import { AuthPage, AuthCard, AuthHeader } from '@/components/auth/AuthLayout';
+import { AuthInput, AuthButton, AuthMessage, AuthAlert } from '@/components/auth/AuthForm';
 import { useToast } from '@/hooks/useToast';
 import { AuthChangeEvent, Session } from '@supabase/supabase-js';
 import { useTranslation } from 'react-i18next';
@@ -18,9 +19,11 @@ interface PasswordStrength {
   };
 }
 
+// Atraso de entrada escalonada (CSS var --i usada por .vg-rise)
+const rise = (i: number) => ({ '--i': i } as React.CSSProperties);
+
 const UpdatePassword: React.FC = () => {
   const { t } = useTranslation(['password', 'common']);
-  const { theme } = useTheme();
   const { addToast } = useToast();
   
   const [password, setPassword] = useState('');
@@ -272,224 +275,125 @@ const UpdatePassword: React.FC = () => {
   // Etapa de confirmação do link (token_hash) antes de mostrar o formulário
   if (pendingTokenHash) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-light-bg dark:bg-dark-bg p-4">
-        <div className="w-full max-w-md p-8 space-y-6 bg-light-card dark:bg-dark-card rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 text-center">
-          <h1 className="text-xl md:text-2xl font-bold text-gray-900 dark:text-white">{t('password:verify.title')}</h1>
-          <p className="text-gray-600 dark:text-gray-400">{t('password:verify.description')}</p>
-          {errors.length > 0 && (
-            <p className="text-sm text-red-600 dark:text-red-400">{errors[0]}</p>
-          )}
-          <button
-            type="button"
-            onClick={handleVerifyToken}
-            disabled={verifying}
-            className="w-full flex justify-center py-3 px-4 border border-transparent rounded-lg shadow-sm text-sm font-medium text-white bg-primary hover:bg-primary-dark focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-200"
-          >
-            {verifying ? t('password:verify.verifying') : t('password:verify.button')}
-          </button>
-        </div>
-      </div>
+      <AuthPage>
+        <AuthCard>
+          <AuthHeader title={t('password:verify.title')} subtitle={t('password:verify.description')} />
+          <div className="vg-form vg-rise" style={rise(2)}>
+            {errors.length > 0 && <AuthMessage tone="error">{errors[0]}</AuthMessage>}
+            <AuthButton type="button" onClick={handleVerifyToken} loading={verifying}>
+              {verifying ? t('password:verify.verifying') : t('password:verify.button')}
+            </AuthButton>
+          </div>
+        </AuthCard>
+      </AuthPage>
     );
   }
 
+  const requirementItems = [
+    { key: 'length', label: t('password:minChars') },
+    { key: 'uppercase', label: t('password:uppercase') },
+    { key: 'lowercase', label: t('password:lowercase') },
+    { key: 'number', label: t('password:number') },
+    { key: 'special', label: t('password:special') },
+  ] as const;
+
+  const strengthTone =
+    passwordStrength.score >= 4 ? 'var(--vg-success)' : passwordStrength.score >= 3 ? '#eab308' : 'var(--vg-error)';
+
   return (
-    <div className="min-h-screen flex items-center justify-center bg-light-bg dark:bg-dark-bg p-4">
-      <div className="w-full max-w-md p-8 space-y-6 bg-light-card dark:bg-dark-card rounded-lg shadow-lg border border-gray-200 dark:border-gray-700">
-        <div className="text-center">
-          <h1 className="text-xl md:text-3xl font-bold text-gray-900 dark:text-white mb-2">{t('password:title')}</h1>
-          <p className="text-gray-600 dark:text-gray-400">{t('password:subtitle')}</p>
-        </div>
+    <AuthPage>
+      <AuthCard>
+        <AuthHeader title={t('password:title')} subtitle={t('password:subtitle')} />
 
-        {/* Mensagens de erro */}
-        {errors.length > 0 && (
-          <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4">
-            <div className="flex">
-              <div className="flex-shrink-0">
-                <svg className="h-5 w-5 text-red-400" viewBox="0 0 20 20" fill="currentColor">
-                  <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
-                </svg>
-              </div>
-              <div className="ml-3">
-                <h3 className="text-sm font-medium text-red-800 dark:text-red-200">
-                  {errors.length === 1 ? t('password:errors.single') : `${errors.length} ${t('password:errors.multiple')}`}
-                </h3>
-                <div className="mt-2 text-sm text-red-700 dark:text-red-300">
-                  <ul className="list-disc pl-5 space-y-1">
-                    {errors.map((error, index) => (
-                      <li key={index}>{error}</li>
-                    ))}
-                  </ul>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
+        <div className="vg-form vg-rise" style={rise(2)}>
+          {/* Mensagens de erro */}
+          {errors.length > 0 && (
+            <AuthAlert
+              tone="error"
+              title={errors.length === 1 ? t('password:errors.single') : `${errors.length} ${t('password:errors.multiple')}`}
+            >
+              <ul>
+                {errors.map((error, index) => (
+                  <li key={index}>{error}</li>
+                ))}
+              </ul>
+            </AuthAlert>
+          )}
 
-        {/* Mensagem de sucesso */}
-        {success && (
-          <div className="bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg p-4">
-            <div className="flex">
-              <div className="flex-shrink-0">
-                <svg className="h-5 w-5 text-green-400" viewBox="0 0 20 20" fill="currentColor">
-                  <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
-                </svg>
-              </div>
-              <div className="ml-3">
-                <p className="text-sm font-medium text-green-800 dark:text-green-200">
-                  {t('password:success.redirecting')}
-                </p>
-              </div>
-            </div>
-          </div>
-        )}
+          {/* Mensagem de sucesso */}
+          {success && <AuthAlert tone="success">{t('password:success.redirecting')}</AuthAlert>}
 
-        <form onSubmit={handleUpdatePassword} className="space-y-6">
-          {/* Campo Nova Senha */}
-          <div>
-            <label htmlFor="password" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-              {t('password:newPassword')}
-            </label>
-            <div className="relative">
-              <input
+          <form onSubmit={handleUpdatePassword} className="vg-form">
+            {/* Campo Nova Senha */}
+            <div>
+              <AuthInput
                 id="password"
-                name="password"
-                type={showPassword ? 'text' : 'password'}
+                reveal
                 required
+                autoComplete="new-password"
+                label={t('password:newPassword')}
+                placeholder={t('password:newPasswordPlaceholder')}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="block w-full px-3 py-2 pr-10 border border-gray-300 dark:border-gray-600 rounded-lg shadow-sm placeholder-gray-400 dark:placeholder-gray-500 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary"
-                placeholder={t('password:newPasswordPlaceholder')}
               />
-              <button
-                type="button"
-                className="absolute inset-y-0 right-0 pr-3 flex items-center"
-                onClick={() => setShowPassword(!showPassword)}
-              >
-                {showPassword ? (
-                  <svg className="h-5 w-5 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.878 9.878L3 3m6.878 6.878L21 21" />
-                  </svg>
-                ) : (
-                  <svg className="h-5 w-5 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-                  </svg>
-                )}
-              </button>
+
+              {/* Indicador de força da senha */}
+              {password && (
+                <div style={{ marginTop: 10 }}>
+                  <div className="vg-between" style={{ marginBottom: 6 }}>
+                    <span className="vg-hint">{t('password:passwordStrength')}</span>
+                    <span className="vg-hint" style={{ color: strengthTone, fontWeight: 600 }}>{passwordStrength.label}</span>
+                  </div>
+                  <div className="vg-strength">
+                    <div
+                      className={`vg-strength-fill ${passwordStrength.color}`}
+                      style={{ width: `${(passwordStrength.score / 5) * 100}%` }}
+                    />
+                  </div>
+                  <div className="vg-hint" style={{ marginTop: 10 }}>
+                    <p style={{ marginBottom: 4 }}>{t('password:requirements')}</p>
+                    <ul className="vg-reqs">
+                      {requirementItems.map(({ key, label }) => (
+                        <li key={key} className={passwordStrength.requirements[key] ? 'ok' : ''}>
+                          <span aria-hidden="true">{passwordStrength.requirements[key] ? '✓' : '○'}</span>
+                          {label}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              )}
             </div>
 
-            {/* Indicador de força da senha */}
-            {password && (
-              <div className="mt-2">
-                <div className="flex justify-between items-center mb-1">
-                  <span className="text-xs text-gray-600 dark:text-gray-400">{t('password:passwordStrength')}</span>
-                  <span className={`text-xs font-medium ${passwordStrength.score >= 4 ? 'text-green-600 dark:text-green-400' : passwordStrength.score >= 3 ? 'text-yellow-600 dark:text-yellow-400' : 'text-red-600 dark:text-red-400'}`}>
-                    {passwordStrength.label}
-                  </span>
-                </div>
-                <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2">
-                  <div
-                    className={`h-2 rounded-full transition-all duration-300 ${passwordStrength.color}`}
-                    style={{ width: `${(passwordStrength.score / 5) * 100}%` }}
-                  ></div>
-                </div>
-                <div className="mt-2 text-xs text-gray-600 dark:text-gray-400">
-                  <p className="mb-1">{t('password:requirements')}</p>
-                  <ul className="space-y-1">
-                    <li className={`flex items-center ${passwordStrength.requirements.length ? 'text-green-600 dark:text-green-400' : 'text-gray-500 dark:text-gray-500'}`}>
-                      <span className="mr-2">{passwordStrength.requirements.length ? '✓' : '○'}</span>
-                      {t('password:minChars')}
-                    </li>
-                    <li className={`flex items-center ${passwordStrength.requirements.uppercase ? 'text-green-600 dark:text-green-400' : 'text-gray-500 dark:text-gray-500'}`}>
-                      <span className="mr-2">{passwordStrength.requirements.uppercase ? '✓' : '○'}</span>
-                      {t('password:uppercase')}
-                    </li>
-                    <li className={`flex items-center ${passwordStrength.requirements.lowercase ? 'text-green-600 dark:text-green-400' : 'text-gray-500 dark:text-gray-500'}`}>
-                      <span className="mr-2">{passwordStrength.requirements.lowercase ? '✓' : '○'}</span>
-                      {t('password:lowercase')}
-                    </li>
-                    <li className={`flex items-center ${passwordStrength.requirements.number ? 'text-green-600 dark:text-green-400' : 'text-gray-500 dark:text-gray-500'}`}>
-                      <span className="mr-2">{passwordStrength.requirements.number ? '✓' : '○'}</span>
-                      {t('password:number')}
-                    </li>
-                    <li className={`flex items-center ${passwordStrength.requirements.special ? 'text-green-600 dark:text-green-400' : 'text-gray-500 dark:text-gray-500'}`}>
-                      <span className="mr-2">{passwordStrength.requirements.special ? '✓' : '○'}</span>
-                      {t('password:special')}
-                    </li>
-                  </ul>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Campo Confirmar Senha */}
-          <div>
-            <label htmlFor="confirmPassword" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-              {t('password:confirmPassword')}
-            </label>
-            <div className="relative">
-              <input
+            {/* Campo Confirmar Senha */}
+            <div>
+              <AuthInput
                 id="confirmPassword"
-                name="confirmPassword"
-                type={showConfirmPassword ? 'text' : 'password'}
+                reveal
                 required
+                autoComplete="new-password"
+                label={t('password:confirmPassword')}
+                placeholder={t('password:confirmPasswordPlaceholder')}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
-                className="block w-full px-3 py-2 pr-10 border border-gray-300 dark:border-gray-600 rounded-lg shadow-sm placeholder-gray-400 dark:placeholder-gray-500 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary"
-                placeholder={t('password:confirmPasswordPlaceholder')}
               />
-              <button
-                type="button"
-                className="absolute inset-y-0 right-0 pr-3 flex items-center"
-                onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-              >
-                {showConfirmPassword ? (
-                  <svg className="h-5 w-5 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.878 9.878L3 3m6.878 6.878L21 21" />
-                  </svg>
-                ) : (
-                  <svg className="h-5 w-5 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-                  </svg>
-                )}
-              </button>
+              {confirmPassword && password !== confirmPassword && (
+                <p className="vg-hint" style={{ marginTop: 6, color: 'var(--vg-error)' }}>{t('password:passwordsDontMatch')}</p>
+              )}
+              {confirmPassword && password === confirmPassword && password && (
+                <p className="vg-hint" style={{ marginTop: 6, color: 'var(--vg-success)' }}>{t('password:passwordsMatch')}</p>
+              )}
             </div>
-            {confirmPassword && password !== confirmPassword && (
-              <p className="mt-1 text-sm text-red-600 dark:text-red-400">{t('password:passwordsDontMatch')}</p>
-            )}
-            {confirmPassword && password === confirmPassword && password && (
-              <p className="mt-1 text-sm text-green-600 dark:text-green-400">{t('password:passwordsMatch')}</p>
-            )}
-          </div>
 
-          {/* Botão de submissão */}
-          <button
-            type="submit"
-            disabled={loading || passwordStrength.score < 4}
-            className="w-full flex justify-center py-3 px-4 border border-transparent rounded-lg shadow-sm text-sm font-medium text-white bg-primary hover:bg-primary-dark focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-200"
-          >
-            {loading ? (
-              <div className="flex items-center">
-                <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                </svg>
-                {t('password:updating')}
-              </div>
-            ) : (
-              t('password:updateButton')
-            )}
-          </button>
-        </form>
+            <AuthButton loading={loading} disabled={passwordStrength.score < 4}>
+              {loading ? t('password:updating') : t('password:updateButton')}
+            </AuthButton>
+          </form>
 
-        <div className="text-center">
-          <p className="text-xs text-gray-500 dark:text-gray-400">
-            {t('password:redirectMessage')}
-          </p>
+          <p className="vg-hint" style={{ textAlign: 'center' }}>{t('password:redirectMessage')}</p>
         </div>
-      </div>
-    </div>
+      </AuthCard>
+    </AuthPage>
   );
 };
 
