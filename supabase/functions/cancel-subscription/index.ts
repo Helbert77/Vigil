@@ -126,9 +126,6 @@ serve(async (req: Request) => {
 
     const notificationMessage = `Sua assinatura ${subscription.plan.toUpperCase()} foi cancelada e permanecerá ativa até ${formattedDate}. Após essa data, seu plano será alterado para FREE. Você pode reativar sua assinatura a qualquer momento antes dessa data.`;
 
-    // #region agent log
-    fetch('http://127.0.0.1:7242/ingest/3b6491f1-b93e-48e8-9da7-4667e4860f71',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'cancel-subscription/index.ts:129',message:'BEFORE notification insert',data:{userId,notificationData:{recipient_id:userId,actor_id:userId,type:'subscription_canceled',metadata:{plan:subscription.plan,active_until:subscription.current_period_end,active_until_formatted:formattedDate,can_reactivate:true,message:notificationMessage,title:'Assinatura Cancelada'}}},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'A'})}).catch(()=>{});
-    // #endregion
 
     const { error: notifError, data: notifData } = await supabase.from('notifications').insert({
       recipient_id: userId,
@@ -144,9 +141,6 @@ serve(async (req: Request) => {
       }
     }).select();
 
-    // #region agent log
-    fetch('http://127.0.0.1:7242/ingest/3b6491f1-b93e-48e8-9da7-4667e4860f71',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'cancel-subscription/index.ts:147',message:'AFTER notification insert',data:{notifError:notifError?JSON.stringify(notifError):null,notifData:notifData?JSON.stringify(notifData):null,success:!notifError},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'A'})}).catch(()=>{});
-    // #endregion
 
     if (notifError) {
       console.error('[cancel-subscription] Error inserting notification:', notifError);
@@ -155,15 +149,9 @@ serve(async (req: Request) => {
     }
 
     // 8. Enviar email de confirmação (assíncrono, não aguardar resposta)
-    // #region agent log
-    fetch('http://127.0.0.1:7242/ingest/3b6491f1-b93e-48e8-9da7-4667e4860f71',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'cancel-subscription/index.ts:150',message:'BEFORE fetching user email',data:{userId},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'E'})}).catch(()=>{});
-    // #endregion
 
     const { data: authUser, error: authError } = await supabase.auth.admin.getUserById(userId);
     
-    // #region agent log
-    fetch('http://127.0.0.1:7242/ingest/3b6491f1-b93e-48e8-9da7-4667e4860f71',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'cancel-subscription/index.ts:162',message:'AFTER getUserById call',data:{authError:authError?JSON.stringify(authError):null,authUserExists:!!authUser,userExists:!!authUser?.user},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'E'})}).catch(()=>{});
-    // #endregion
 
     if (authError) {
       console.error('[cancel-subscription] Error fetching user from auth:', authError);
@@ -171,15 +159,9 @@ serve(async (req: Request) => {
 
     const userEmail = authUser?.user?.email;
 
-    // #region agent log
-    fetch('http://127.0.0.1:7242/ingest/3b6491f1-b93e-48e8-9da7-4667e4860f71',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'cancel-subscription/index.ts:172',message:'AFTER extracting email',data:{userEmail:userEmail||null,hasEmail:!!userEmail,emailLength:userEmail?.length||0},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'E'})}).catch(()=>{});
-    // #endregion
 
     // ✅ SEMPRE tentar enviar email, mesmo se userEmail for null/undefined
     // A função send-cancellation-email tem fallback para buscar do auth.users
-    // #region agent log
-    fetch('http://127.0.0.1:7242/ingest/3b6491f1-b93e-48e8-9da7-4667e4860f71',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'cancel-subscription/index.ts:178',message:'BEFORE invoking send-cancellation-email',data:{userEmail:userEmail||null,invokeParams:{userId,userName,userEmail:userEmail||null,plan:subscription.plan,activeUntil:subscription.current_period_end,reason}},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'F'})}).catch(()=>{});
-    // #endregion
 
     // Disparar email de forma assíncrona (não aguardar)
     // Passar userEmail mesmo se for null/undefined - a função de email tem fallback
@@ -193,10 +175,6 @@ serve(async (req: Request) => {
         reason: reason,
       }
     }).then(({ error: emailError, data: emailData }) => {
-      // #region agent log
-      const emailSuccess = !emailError && emailData?.success !== false;
-      fetch('http://127.0.0.1:7242/ingest/3b6491f1-b93e-48e8-9da7-4667e4860f71',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'cancel-subscription/index.ts:193',message:'AFTER send-cancellation-email invocation',data:{emailError:emailError?JSON.stringify(emailError):null,emailData:emailData?JSON.stringify(emailData):null,emailDataSuccess:emailData?.success,success:emailSuccess},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'F'})}).catch(()=>{});
-      // #endregion
 
       if (emailError || emailData?.success === false) {
         const errorMsg = emailError ? JSON.stringify(emailError) : emailData?.error || 'Unknown error';
@@ -206,9 +184,6 @@ serve(async (req: Request) => {
         console.log(`[cancel-subscription] Cancellation email sent successfully to ${sentToEmail}`);
       }
     }).catch((err) => {
-      // #region agent log
-      fetch('http://127.0.0.1:7242/ingest/3b6491f1-b93e-48e8-9da7-4667e4860f71',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'cancel-subscription/index.ts:205',message:'send-cancellation-email invocation CATCH',data:{error:err.toString(),errorMessage:err.message},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'F'})}).catch(()=>{});
-      // #endregion
 
       console.error('[cancel-subscription] Email invocation failed:', err);
     });

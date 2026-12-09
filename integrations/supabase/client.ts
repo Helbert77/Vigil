@@ -10,6 +10,12 @@ const SUPABASE_PUBLISHABLE_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY ||
   import.meta.env.SUPABASE_ANON_KEY || 
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9wcnFnbGxzcXRmZHlqZ3Znb3ZvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTkyNjIzMDQsImV4cCI6MjA3NDgzODMwNH0.MilSiXXMS3Ko_NNnfasCqFyURuD5zpZNCdbVE324_Jw";
 
+if (!import.meta.env.VITE_SUPABASE_URL || !import.meta.env.VITE_SUPABASE_ANON_KEY) {
+  // Mantemos o fallback acima para não quebrar o deploy, mas avisamos: em
+  // produção (Vercel) defina VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY.
+  console.warn('[supabase] VITE_SUPABASE_URL/VITE_SUPABASE_ANON_KEY não definidos; usando valores padrão embutidos.');
+}
+
 // CAPTURAR hash ANTES do Supabase consumir
 const hashBeforeSupabase = window.location.hash;
 
@@ -48,7 +54,9 @@ if (hashBeforeSupabase.includes('error=')) {
 // Cliente público (anon) para uso no navegador
 export const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
   auth: {
-    autoRefreshToken: false,
+    // Precisa ficar true: sem isso o token (1h) só é renovado sob demanda e o
+    // Realtime (chat/notificações) para de funcionar com a aba aberta.
+    autoRefreshToken: true,
     persistSession: true,
     detectSessionInUrl: false, // ❌ DESABILITADO - vamos processar manualmente
   },

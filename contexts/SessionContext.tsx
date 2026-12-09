@@ -9,6 +9,12 @@ interface SessionContextType {
   user: User | null;
   loading: boolean;
   refreshUser: () => Promise<void>;
+  /**
+   * true quando existe sessão válida mas o perfil não pôde ser carregado
+   * (linha ausente em `profiles`, RLS ou erro de rede). Permite à UI mostrar
+   * uma mensagem em vez de voltar silenciosamente para a tela de login.
+   */
+  profileError: boolean;
 }
 
 const SessionContext = createContext<SessionContextType | undefined>(undefined);
@@ -17,8 +23,10 @@ export const SessionProvider = ({ children }: { children: ReactNode }) => {
   const [session, setSession] = useState<Session | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [profileError, setProfileError] = useState(false);
 
   const getSessionAndProfile = useCallback(async () => {
+    setProfileError(false);
     // Verificar se a sessão expirou antes de buscar
     const keepLoggedIn = localStorage.getItem('keepLoggedIn');
     const sessionExpiry = localStorage.getItem('sessionExpiry');
@@ -48,14 +56,25 @@ export const SessionProvider = ({ children }: { children: ReactNode }) => {
 
     if (currentSession?.user) {
       try {
-        const { data: profile } = await supabase
+        const fetchProfile = () => supabase
           .from('profiles')
           .select('*')
           .eq('id', currentSession.user.id)
-          .single();
+          .maybeSingle();
+
+        let profileResult = await fetchProfile();
+        if (profileResult.error || !profileResult.data) {
+          // Uma nova tentativa: cobre falha de rede transitória e o pequeno
+          // atraso do trigger que cria o perfil logo após o cadastro.
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          profileResult = await fetchProfile();
+        }
+        const profile = profileResult.data;
 
         if (!profile) {
+          console.error('[SessionContext] Perfil não carregado para o usuário logado:', profileResult.error);
           setUser(null);
+          setProfileError(true);
         } else {
           // Buscar dados de subscription para verificar trial e cancelamento
           const { data: subscription } = await supabase
@@ -132,8 +151,10 @@ export const SessionProvider = ({ children }: { children: ReactNode }) => {
           }
         }
       } catch {
-        // Silenciar erros de rede (ERR_ABORTED / Failed to fetch) sem quebrar fluxo
+        // Erros de rede (ERR_ABORTED / Failed to fetch): não quebra o fluxo,
+        // mas sinaliza para a UI oferecer "tentar novamente".
         setUser(null);
+        setProfileError(true);
       }
     } else {
       setUser(null);
@@ -151,6 +172,16 @@ export const SessionProvider = ({ children }: { children: ReactNode }) => {
         return true;
       }
       
+      // Fluxo novo (token_hash na query string, validado via verifyOtp na página
+      // UpdatePassword) e flag setada por essa página
+      if ((window as any).__isPasswordRecoveryFlow) {
+        return true;
+      }
+      const query = new URLSearchParams(window.location.search);
+      if (query.get('type') === 'recovery' && query.has('token_hash')) {
+        return true;
+      }
+
       // Fallback: verificar hash atual
       const hash = window.location.hash;
       const params = new URLSearchParams(hash.substring(1));
@@ -235,7 +266,14 @@ export const SessionProvider = ({ children }: { children: ReactNode }) => {
       }
     };
 
+    // mousemove/scroll disparam dezenas de vezes por segundo; renovar o timer
+    // e gravar no localStorage a cada evento é desperdício. 15s é suficiente
+    // para um timeout de 30 min.
+    let lastReset = 0;
     const handleActivity = () => {
+      const now = Date.now();
+      if (now - lastReset < 15_000) return;
+      lastReset = now;
       resetInactivityTimer();
     };
 
@@ -273,6 +311,7 @@ export const SessionProvider = ({ children }: { children: ReactNode }) => {
     user,
     loading,
     refreshUser: getSessionAndProfile,
+    profileError,
   };
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;

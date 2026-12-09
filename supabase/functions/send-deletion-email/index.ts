@@ -5,6 +5,9 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 const getCorsHeaders = (origin: string | null) => {
   const allowedOrigins = [
     Deno.env.get('FRONTEND_URL'),
+    Deno.env.get('APP_URL'),
+    'https://myvigil.co',
+    'https://www.myvigil.co',
     'http://localhost:3000',
     'http://localhost:5173',
     'http://localhost:8080'
@@ -77,7 +80,7 @@ serve(async (req: Request) => {
     }
 
     // Parse request body
-    const { type, userEmail, userName, scheduledDate, gracePeriodDays }: EmailRequest = await req.json()
+    const { type, userName, scheduledDate, gracePeriodDays }: EmailRequest = await req.json()
 
     // Generate email content based on type
     let subject: string
@@ -103,32 +106,51 @@ serve(async (req: Request) => {
         })
     }
 
-    // Create admin client for sending emails
-    const supabaseAdmin = createClient(
-      Deno.env.get('SUPABASE_URL') ?? '',
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
-    )
+    // O destinatário é SEMPRE o e-mail do usuário autenticado (não o do corpo
+    // da requisição), para a função não ser usada como relay de e-mail.
+    const recipient = user.email
+    if (!recipient) {
+      return new Response(JSON.stringify({ error: 'User has no email' }), {
+        status: 400,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      })
+    }
 
-    // Send email using Supabase Auth (this requires SMTP configuration in Supabase)
-    // Note: In production, you might want to use a dedicated email service like SendGrid, Resend, etc.
-    const { error: emailError } = await supabaseAdmin.auth.admin.inviteUserByEmail(userEmail, {
-      data: {
-        custom_email: true,
+    const resendApiKey = Deno.env.get('RESEND_API_KEY')
+    if (!resendApiKey) {
+      console.error('RESEND_API_KEY not configured')
+      return new Response(JSON.stringify({ error: 'Email service not configured' }), {
+        status: 500,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      })
+    }
+
+    // Antes usava auth.admin.inviteUserByEmail, que NÃO envia HTML customizado
+    // (só o template de convite) e falha/cria usuário. Agora envia via Resend.
+    const resendResponse = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${resendApiKey}`,
+      },
+      body: JSON.stringify({
+        from: 'Vigil <suporte@myvigil.co>',
+        to: [recipient],
         subject,
-        html_content: htmlContent
-      }
+        html: htmlContent,
+      }),
     })
 
-    if (emailError) {
-      console.error('Error sending email:', emailError)
+    if (!resendResponse.ok) {
+      const errorText = await resendResponse.text()
+      console.error('Error sending email via Resend:', resendResponse.status, errorText)
       return new Response(JSON.stringify({ error: 'Failed to send email' }), {
         status: 500,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       })
     }
 
-    // Log the email sending for audit purposes
-    console.log(`Email sent: ${type} to ${userEmail} at ${new Date().toISOString()}`)
+    console.log(`Email sent: ${type} at ${new Date().toISOString()}`)
 
     return new Response(JSON.stringify({ success: true, message: 'Email sent successfully' }), {
       status: 200,

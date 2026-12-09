@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/useToast';
 import { LogoIcon } from '@/components/icons/LogoIcon';
@@ -51,49 +51,98 @@ const Login: React.FC = () => {
   const [lastName, setLastName] = useState('');
   const [username, setUsername] = useState('');
 
+  // Quando o login falha por e-mail não confirmado, oferecemos reenviar o e-mail
+  const [needsConfirmation, setNeedsConfirmation] = useState(false);
+  const [resending, setResending] = useState(false);
+
+  // Traduz/normaliza erros do Supabase Auth (antes eram exibidos crus, em inglês)
+  const mapAuthError = (err: { message?: string; code?: string; status?: number }): string => {
+    const code = err.code || '';
+    const msg = (err.message || '').toLowerCase();
+    if (code === 'email_not_confirmed' || msg.includes('email not confirmed')) {
+      return t('auth:emailNotConfirmed');
+    }
+    if (code === 'invalid_credentials' || msg.includes('invalid login credentials')) {
+      return t('auth:invalidCredentials');
+    }
+    if (err.status === 429 || code.includes('rate_limit') || msg.includes('rate limit')) {
+      return t('auth:rateLimited');
+    }
+    return err.message || t('errors:generic', { defaultValue: 'Erro inesperado.' });
+  };
+
+  const isEmailNotConfirmed = (err: { message?: string; code?: string }): boolean =>
+    err.code === 'email_not_confirmed' || (err.message || '').toLowerCase().includes('email not confirmed');
+
+  // Links de confirmação/recuperação expirados ou já usados voltam para o app
+  // com `#error=...&error_code=otp_expired`. O client.ts guarda esse erro em
+  // window.__supabaseAuthError; antes ninguém o exibia fora da tela de troca de senha.
+  useEffect(() => {
+    const authError = (window as any).__supabaseAuthError;
+    if (!authError) return;
+    delete (window as any).__supabaseAuthError;
+
+    const description: string = authError.errorDescription || '';
+    const expired = authError.errorCode === 'otp_expired' || /expired|invalid/i.test(description);
+    const message = expired ? t('auth:linkExpired') : (description || t('auth:linkInvalid'));
+    setError(message);
+    addToast(message, 'error');
+    // Limpa o hash com o erro da URL
+    window.history.replaceState({}, document.title, window.location.pathname + window.location.search);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleResendConfirmation = async () => {
+    if (!email.trim()) return;
+    setResending(true);
+    const { error: resendError } = await supabase.auth.resend({
+      type: 'signup',
+      email: email.trim(),
+      options: { emailRedirectTo: window.location.origin },
+    });
+    if (resendError) {
+      const message = mapAuthError(resendError) || t('auth:errorResendingConfirmation');
+      setError(message);
+      addToast(message, 'error');
+    } else {
+      setError(null);
+      setNeedsConfirmation(false);
+      addToast(t('auth:confirmationResent'), 'success');
+    }
+    setResending(false);
+  };
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setError(null);
+    setNeedsConfirmation(false);
 
-    const { data, error: signInError } = await supabase.auth.signInWithPassword({
-      email,
+    // Define a preferência de sessão ANTES do login. O SessionContext lê essas
+    // chaves assim que o evento SIGNED_IN dispara; gravá-las depois deixava uma
+    // janela em que um `sessionExpiry` antigo (expirado) deslogava o usuário
+    // recém-autenticado.
+    if (keepLoggedIn) {
+      localStorage.setItem('keepLoggedIn', 'true');
+      localStorage.setItem('sessionExpiry', 'never');
+    } else {
+      // Logout por inatividade (30 min) é tratado pelo SessionContext
+      localStorage.setItem('keepLoggedIn', 'false');
+      localStorage.setItem('sessionExpiry', (Date.now() + 30 * 60 * 1000).toString());
+    }
+
+    // signInWithPassword já persiste a sessão e dispara SIGNED_IN; o setSession
+    // extra que existia aqui gerava um segundo SIGNED_IN (perfil e gamificação 2x).
+    const { error: signInError } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
       password,
     });
 
     if (signInError) {
-      setError(signInError.message);
-      addToast(signInError.message, 'error');
-    } else if (data.session) {
-      await supabase.auth.setSession(data.session);
-
-      // Configurar duração da sessão baseada na escolha do usuário
-      if (keepLoggedIn) {
-        // Manter conectado: armazenar preferência no localStorage
-        localStorage.setItem('keepLoggedIn', 'true');
-        localStorage.setItem('sessionExpiry', 'never');
-      } else {
-        // Não manter conectado: configurar timeout de inatividade
-        localStorage.setItem('keepLoggedIn', 'false');
-        const inactivityTimeout = 30 * 60 * 1000; // 30 minutos em millisegundos
-        const expiryTime = Date.now() + inactivityTimeout;
-        localStorage.setItem('sessionExpiry', expiryTime.toString());
-
-        // Configurar timer para logout automático
-        setTimeout(() => {
-          const currentExpiry = localStorage.getItem('sessionExpiry');
-          if (currentExpiry && currentExpiry !== 'never' && Date.now() >= parseInt(currentExpiry)) {
-            try {
-              supabase.auth.signOut();
-              addToast(t('auth:sessionExpired'), 'info');
-            } catch (error) {
-              // Silenciar erros de logout automático
-              // console.log('Logout automático por inatividade realizado');
-              addToast(t('auth:sessionExpired'), 'info');
-            }
-          }
-        }, inactivityTimeout);
-      }
+      const message = mapAuthError(signInError);
+      setError(message);
+      setNeedsConfirmation(isEmailNotConfirmed(signInError));
+      addToast(message, 'error');
     }
     setLoading(false);
   };
@@ -105,32 +154,26 @@ const Login: React.FC = () => {
     setResetMessage(null);
     
     const redirectUrl = `${window.location.origin}/`;
-    
-    try {
-      // Tentar usar edge function para email personalizado
-      const { data: profile } = await supabase
-        .from('profiles')
-        .select('first_name, last_name, username')
-        .eq('email', resetEmail)
-        .single();
-      
-      const userName = profile 
-        ? `${profile.first_name || ''} ${profile.last_name || ''}`.trim() || profile.username
-        : undefined;
+    const targetEmail = resetEmail.trim();
 
-      const { error: edgeError } = await supabase.functions.invoke('send-password-reset-email', {
+    try {
+      // E-mail personalizado via edge function (Resend). O nome do usuário agora
+      // é obtido no servidor; a consulta anônima a `profiles` por e-mail foi
+      // removida (inútil com RLS e vazava existência de conta).
+      const { data: edgeData, error: edgeError } = await supabase.functions.invoke('send-password-reset-email', {
         body: {
-          email: resetEmail,
-          userName,
+          email: targetEmail,
           redirectTo: redirectUrl,
         },
       });
 
-      if (edgeError) {
-        // Se edge function falhar, usar método padrão do Supabase
-        console.warn('Edge function falhou, usando método padrão:', edgeError);
-        
-        const { error: resetError } = await supabase.auth.resetPasswordForEmail(resetEmail, {
+      if (edgeError || edgeData?.success === false) {
+        // Falha real da function (ex.: Resend fora do ar/sem chave). Usa o envio
+        // padrão do Supabase como contingência. Usuário inexistente NÃO cai aqui:
+        // a function responde 200 genérico nesse caso.
+        console.warn('Edge function falhou, usando método padrão:', edgeError || edgeData);
+
+        const { error: resetError } = await supabase.auth.resetPasswordForEmail(targetEmail, {
           redirectTo: redirectUrl,
         });
 
@@ -144,10 +187,11 @@ const Login: React.FC = () => {
       addToast(t('auth:resetLinkSent'), 'success');
       setIsResettingPassword(false);
     } catch (error: any) {
-      setError(error.message || t('auth:errorSendingRecoveryEmail'));
-      addToast(error.message || t('auth:errorSendingEmail'), 'error');
+      const message = error?.message ? mapAuthError(error) : t('auth:errorSendingRecoveryEmail');
+      setError(message);
+      addToast(message || t('auth:errorSendingEmail'), 'error');
     }
-    
+
     setLoading(false);
   };
 
@@ -164,10 +208,13 @@ const Login: React.FC = () => {
       return;
     }
 
-    const { error: signUpError } = await supabase.auth.signUp({
-      email,
+    const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
+      email: email.trim(),
       password,
       options: {
+        // Sem isso o link de confirmação usa o Site URL do Supabase (que pode
+        // apontar para localhost ou outro domínio).
+        emailRedirectTo: window.location.origin,
         data: {
           first_name: firstName,
           last_name: lastName,
@@ -176,9 +223,20 @@ const Login: React.FC = () => {
       },
     });
 
-    if (signUpError) {
-      setError(signUpError.message);
-      addToast(signUpError.message, 'error');
+    // Com confirmação de e-mail ligada, o Supabase NÃO devolve erro para um
+    // e-mail já cadastrado: devolve um usuário "falso" com identities vazio e
+    // não envia e-mail algum. Antes a UI dizia "conta criada" nesse caso.
+    const alreadyRegistered = !signUpError && !!signUpData?.user
+      && Array.isArray(signUpData.user.identities) && signUpData.user.identities.length === 0;
+
+    if (alreadyRegistered) {
+      const message = t('auth:accountAlreadyExists');
+      setError(message);
+      addToast(message, 'error');
+    } else if (signUpError) {
+      const message = mapAuthError(signUpError);
+      setError(message);
+      addToast(message, 'error');
     } else {
       addToast(t('auth:accountCreatedSuccess'), 'success');
       setIsCreatingAccount(false);
@@ -389,6 +447,18 @@ const Login: React.FC = () => {
             </div>
           </div>
           {error && <p className="text-red-500 text-sm text-center">{error}</p>}
+          {needsConfirmation && (
+            <div className="text-center">
+              <button
+                type="button"
+                onClick={handleResendConfirmation}
+                disabled={resending}
+                className="text-sm font-medium text-primary hover:text-gray-600 dark:hover:text-gray-400 underline disabled:opacity-50"
+              >
+                {resending ? t('auth:resendingConfirmation') : t('auth:resendConfirmation')}
+              </button>
+            </div>
+          )}
           <button type="submit" disabled={loading} className="w-full flex justify-center py-2 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-gradient-to-r from-purple-500 to-blue-500 hover:from-purple-600 hover:to-blue-600 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-purple-500 disabled:opacity-50">
             {loading ? t('auth:signingIn') : t('auth:signIn')}
           </button>

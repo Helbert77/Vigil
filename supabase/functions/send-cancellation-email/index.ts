@@ -281,53 +281,33 @@ serve(async (req: Request) => {
   }
 
   try {
-    // #region agent log
-    fetch('http://127.0.0.1:7242/ingest/3b6491f1-b93e-48e8-9da7-4667e4860f71',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'send-cancellation-email/index.ts:277',message:'FUNCTION ENTRY',data:{hasBody:!!req.body},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'B'})}).catch(()=>{});
-    // #endregion
 
-    const { userId, userName, userEmail, plan, activeUntil, reason } = await req.json();
-
-    // #region agent log
-    fetch('http://127.0.0.1:7242/ingest/3b6491f1-b93e-48e8-9da7-4667e4860f71',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'send-cancellation-email/index.ts:284',message:'AFTER parsing request body',data:{userId,userEmail:userEmail||null,plan,userEmailType:typeof userEmail,userEmailLength:userEmail?.length||0,hasRequiredParams:!!userId&&!!userEmail},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'B'})}).catch(()=>{});
-    // #endregion
+    const { userId, userName, plan, activeUntil, reason } = await req.json();
 
     if (!userId) {
       throw new Error('Missing userId parameter');
     }
 
-    // Garantir que temos o email do usuário
-    let email = userEmail && typeof userEmail === 'string' && userEmail.trim() ? userEmail.trim() : null;
-    
-    if (!email) {
-      // Tentar buscar email do auth.users
-      console.log(`[send-cancellation-email] Email not provided, fetching from auth.users for userId: ${userId}`);
-      const { data: authUser, error: authError } = await supabase.auth.admin.getUserById(userId);
-      
-      // #region agent log
-      fetch('http://127.0.0.1:7242/ingest/3b6491f1-b93e-48e8-9da7-4667e4860f71',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'send-cancellation-email/index.ts:303',message:'AFTER getUserById fallback',data:{authError:authError?JSON.stringify(authError):null,authUserExists:!!authUser,userExists:!!authUser?.user,foundEmail:authUser?.user?.email||null},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'B'})}).catch(()=>{});
-      // #endregion
+    // O destinatário vem SEMPRE do auth.users (pelo userId), nunca do corpo da
+    // requisição (evita uso da função como relay de e-mail).
+    const { data: authUser, error: authError } = await supabase.auth.admin.getUserById(userId);
 
-      if (authError) {
-        console.error('[send-cancellation-email] Error fetching user from auth:', authError);
-        throw new Error(`Failed to fetch user email: ${authError.message}`);
-      }
-      
-      email = authUser?.user?.email;
-      
-      if (!email || typeof email !== 'string' || !email.trim()) {
-        console.error(`[send-cancellation-email] User email not found for userId: ${userId}`);
-        throw new Error(`User email not found for userId: ${userId}`);
-      }
-      
-      email = email.trim();
+    if (authError) {
+      console.error('[send-cancellation-email] Error fetching user from auth:', authError);
+      throw new Error(`Failed to fetch user email: ${authError.message}`);
     }
 
-    console.log(`[send-cancellation-email] Sending email to ${email}`);
+    const email = authUser?.user?.email?.trim();
+
+    if (!email) {
+      console.error(`[send-cancellation-email] User email not found for userId: ${userId}`);
+      throw new Error(`User email not found for userId: ${userId}`);
+    }
 
     // Gerar HTML do email
     const htmlContent = generateCancellationEmail(userName, plan, activeUntil, reason);
 
-    console.log(`[send-cancellation-email] Sending email to ${email}`);
+    console.log(`[send-cancellation-email] Sending cancellation email for userId: ${userId}`);
 
     // Enviar email via Resend
     if (!RESEND_API_KEY) {
@@ -335,9 +315,6 @@ serve(async (req: Request) => {
       throw new Error('Email service not configured');
     }
 
-    // #region agent log
-    fetch('http://127.0.0.1:7242/ingest/3b6491f1-b93e-48e8-9da7-4667e4860f71',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'send-cancellation-email/index.ts:314',message:'BEFORE Resend API call',data:{email,hasResendKey:!!RESEND_API_KEY,resendKeyLength:RESEND_API_KEY?.length||0},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'B'})}).catch(()=>{});
-    // #endregion
 
     const resendResponse = await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -353,26 +330,15 @@ serve(async (req: Request) => {
       }),
     });
 
-    // #region agent log
-    const resendStatus = resendResponse.status;
-    const resendOk = resendResponse.ok;
-    fetch('http://127.0.0.1:7242/ingest/3b6491f1-b93e-48e8-9da7-4667e4860f71',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'send-cancellation-email/index.ts:332',message:'AFTER Resend API call',data:{status:resendStatus,ok:resendOk},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'B'})}).catch(()=>{});
-    // #endregion
 
     if (!resendResponse.ok) {
       const error = await resendResponse.text();
-      // #region agent log
-      fetch('http://127.0.0.1:7242/ingest/3b6491f1-b93e-48e8-9da7-4667e4860f71',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'send-cancellation-email/index.ts:336',message:'Resend API ERROR',data:{error,status:resendStatus},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'B'})}).catch(()=>{});
-      // #endregion
 
       console.error('[send-cancellation-email] Resend API error:', error);
       throw new Error('Failed to send email via Resend');
     }
 
     const resendData = await resendResponse.json();
-    // #region agent log
-    fetch('http://127.0.0.1:7242/ingest/3b6491f1-b93e-48e8-9da7-4667e4860f71',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'send-cancellation-email/index.ts:344',message:'Resend API SUCCESS',data:{resendId:resendData.id},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'B'})}).catch(()=>{});
-    // #endregion
 
     console.log(`[send-cancellation-email] Email sent successfully via Resend. ID: ${resendData.id}`);
 
@@ -390,7 +356,8 @@ serve(async (req: Request) => {
       JSON.stringify({ success: false, error: error.message }),
       {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        status: 200,
+        // 5xx para que o chamador (cancel-subscription) consiga detectar a falha
+        status: 500,
       }
     );
   }

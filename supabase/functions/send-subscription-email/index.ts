@@ -356,48 +356,32 @@ serve(async (req: Request) => {
   }
 
   try {
-    // #region agent log
-    fetch('http://127.0.0.1:7242/ingest/3b6491f1-b93e-48e8-9da7-4667e4860f71',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'send-subscription-email/index.ts:339',message:'FUNCTION ENTRY',data:{hasBody:!!req.body},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'C'})}).catch(()=>{});
-    // #endregion
 
-    const { userId, userName, userEmail, plan, type, amount, trialDays, nextBillingDate } = await req.json();
+    const { userId, userName, plan, type, amount, trialDays, nextBillingDate } = await req.json();
 
-    // #region agent log
-    fetch('http://127.0.0.1:7242/ingest/3b6491f1-b93e-48e8-9da7-4667e4860f71',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'send-subscription-email/index.ts:346',message:'AFTER parsing request body',data:{userId,userEmail:userEmail||null,plan,type,userEmailType:typeof userEmail,userEmailLength:userEmail?.length||0,hasRequiredParams:!!userId&&!!userEmail&&!!plan&&!!type},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'C'})}).catch(()=>{});
-    // #endregion
 
     if (!userId || !plan || !type) {
       throw new Error('Missing required parameters: userId, plan, or type');
     }
 
-    // Garantir que temos o email do usuário
-    let email = userEmail && typeof userEmail === 'string' && userEmail.trim() ? userEmail.trim() : null;
-    
-    if (!email) {
-      // Tentar buscar email do auth.users
-      console.log(`[send-subscription-email] Email not provided, fetching from auth.users for userId: ${userId}`);
-      const { data: authUser, error: authError } = await supabase.auth.admin.getUserById(userId);
-      
-      // #region agent log
-      fetch('http://127.0.0.1:7242/ingest/3b6491f1-b93e-48e8-9da7-4667e4860f71',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'send-subscription-email/index.ts:365',message:'AFTER getUserById fallback',data:{authError:authError?JSON.stringify(authError):null,authUserExists:!!authUser,userExists:!!authUser?.user,foundEmail:authUser?.user?.email||null},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'C'})}).catch(()=>{});
-      // #endregion
+    // O destinatário vem SEMPRE do auth.users (pelo userId), nunca do corpo da
+    // requisição. Isso impede que a função seja usada para enviar e-mail a
+    // endereços arbitrários com o domínio do Vigil.
+    const { data: authUser, error: authError } = await supabase.auth.admin.getUserById(userId);
 
-      if (authError) {
-        console.error('[send-subscription-email] Error fetching user from auth:', authError);
-        throw new Error(`Failed to fetch user email: ${authError.message}`);
-      }
-      
-      email = authUser?.user?.email;
-      
-      if (!email || typeof email !== 'string' || !email.trim()) {
-        console.error(`[send-subscription-email] User email not found for userId: ${userId}`);
-        throw new Error(`User email not found for userId: ${userId}`);
-      }
-      
-      email = email.trim();
+    if (authError) {
+      console.error('[send-subscription-email] Error fetching user from auth:', authError);
+      throw new Error(`Failed to fetch user email: ${authError.message}`);
     }
 
-    console.log(`[send-subscription-email] Sending ${type} email to ${email} for plan ${plan}`);
+    const email = authUser?.user?.email?.trim();
+
+    if (!email) {
+      console.error(`[send-subscription-email] User email not found for userId: ${userId}`);
+      throw new Error(`User email not found for userId: ${userId}`);
+    }
+
+    console.log(`[send-subscription-email] Sending ${type} email for plan ${plan}`);
 
     // Gerar HTML do email
     const htmlContent = generateSubscriptionEmail(userName, plan, type, amount, trialDays, nextBillingDate);
@@ -414,17 +398,7 @@ serve(async (req: Request) => {
       trial: '🎁 Período de Teste Ativado!'
     };
 
-    // IMPORTANTE: Resend em modo de teste só permite enviar para suporte@myvigil.co
-    // Para produção, verifique um domínio em resend.com/domains
-    const testEmail = 'suporte@myvigil.co';
-    const finalEmail = email.includes('@') ? email : testEmail;
-    
-    console.log(`[send-subscription-email] Original email: ${email}, Final email: ${finalEmail}`);
-
-    // #region agent log
-    fetch('http://127.0.0.1:7242/ingest/3b6491f1-b93e-48e8-9da7-4667e4860f71',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'send-subscription-email/index.ts:380',message:'BEFORE Resend API call',data:{originalEmail:email,finalEmail,type,hasResendKey:!!RESEND_API_KEY,resendKeyLength:RESEND_API_KEY?.length||0},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'C'})}).catch(()=>{});
-    // #endregion
-
+    // Requer o domínio myvigil.co verificado no Resend (SPF/DKIM).
     const resendResponse = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: {
@@ -433,17 +407,12 @@ serve(async (req: Request) => {
       },
       body: JSON.stringify({
         from: 'Vigil <suporte@myvigil.co>',
-        to: [testEmail], // Usando email de teste até verificar domínio
-        subject: `[TESTE - ${finalEmail}] ${subjectMap[type] || '✨ Atualização de Assinatura - Vigil'}`,
+        to: [email],
+        subject: subjectMap[type] || '✨ Atualização de Assinatura - Vigil',
         html: htmlContent,
       }),
     });
 
-    // #region agent log
-    const resendStatus = resendResponse.status;
-    const resendOk = resendResponse.ok;
-    fetch('http://127.0.0.1:7242/ingest/3b6491f1-b93e-48e8-9da7-4667e4860f71',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'send-subscription-email/index.ts:398',message:'AFTER Resend API call',data:{status:resendStatus,ok:resendOk},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'C'})}).catch(()=>{});
-    // #endregion
 
     if (!resendResponse.ok) {
       const errorText = await resendResponse.text();
@@ -460,9 +429,6 @@ serve(async (req: Request) => {
     }
 
     const resendData = await resendResponse.json();
-    // #region agent log
-    fetch('http://127.0.0.1:7242/ingest/3b6491f1-b93e-48e8-9da7-4667e4860f71',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'send-subscription-email/index.ts:409',message:'Resend API SUCCESS',data:{resendId:resendData.id},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'C'})}).catch(()=>{});
-    // #endregion
 
     console.log(`[send-subscription-email] Email sent successfully via Resend. ID: ${resendData.id}`);
 
@@ -480,7 +446,8 @@ serve(async (req: Request) => {
       JSON.stringify({ success: false, error: error.message }),
       {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        status: 200,
+        // 5xx para que o chamador (stripe-webhook) consiga detectar a falha
+        status: 500,
       }
     );
   }

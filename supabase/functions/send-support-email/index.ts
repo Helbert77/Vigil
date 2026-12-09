@@ -4,6 +4,15 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 const RESEND_API_KEY = Deno.env.get('RESEND_API_KEY');
 const SUPPORT_EMAIL = 'suporte@myvigil.co';
 
+function escapeHtml(value: string): string {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 interface SupportTicketRequest {
   userId: string;
   userEmail: string;
@@ -31,13 +40,35 @@ serve(async (req) => {
   }
 
   try {
+    // Autenticação: só usuários logados podem abrir ticket. Identidade (id e
+    // e-mail) vem do JWT, não do corpo, para a função não virar relay de e-mail.
+    const authHeader = req.headers.get('Authorization') ?? '';
+    const userClient = createClient(
+      Deno.env.get('SUPABASE_URL') ?? '',
+      Deno.env.get('SUPABASE_ANON_KEY') ?? '',
+      { global: { headers: { Authorization: authHeader } } }
+    );
+    const { data: { user: authUser } } = await userClient.auth.getUser();
+
+    if (!authUser || !authUser.email) {
+      return new Response(
+        JSON.stringify({ error: 'Não autenticado' }),
+        { status: 401, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' } }
+      );
+    }
+
     const ticket: SupportTicketRequest = await req.json();
+    ticket.userId = authUser.id;
+    ticket.userEmail = authUser.email;
+    ticket.userPlan = ticket.userPlan || 'free';
+    ticket.priority = ticket.priority || 'medium';
+    ticket.category = ticket.category || 'other';
 
     // Validação
-    if (!ticket.subject || !ticket.description || !ticket.userEmail) {
+    if (!ticket.subject || !ticket.description) {
       return new Response(
         JSON.stringify({ error: 'Campos obrigatórios faltando' }),
-        { status: 400, headers: { 'Content-Type': 'application/json' } }
+        { status: 400, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' } }
       );
     }
 
@@ -347,32 +378,67 @@ serve(async (req) => {
       content: att.content, // Base64 string (sem prefixo data:)
     })) || [];
 
-    // Enviar email via Resend
-    const emailBody: any = {
-      from: 'suporte@myvigil.co', // Domínio personalizado do Vigil
-      to: [ticket.userEmail], // Email do usuário que abriu o ticket
-      subject: `[${ticket.userPlan.toUpperCase()}] ${priorityEmoji} ${ticket.subject} - #${ticketNumber}`,
-      html: emailHtml,
-    };
-
-    // Adicionar anexos se houver
-    if (attachments.length > 0) {
-      emailBody.attachments = attachments;
+    if (!RESEND_API_KEY) {
+      throw new Error('Serviço de e-mail não configurado');
     }
 
-    const resendResponse = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${RESEND_API_KEY}`,
-      },
-      body: JSON.stringify(emailBody),
-    });
+    const sendViaResend = (body: Record<string, unknown>) =>
+      fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${RESEND_API_KEY}`,
+        },
+        body: JSON.stringify(body),
+      });
 
+    const subjectLine = `[${ticket.userPlan.toUpperCase()}] ${priorityEmoji} ${ticket.subject} - #${ticketNumber}`;
+
+    // 1) Notificação para a EQUIPE de suporte (antes o ticket só ia para o
+    //    próprio usuário, então o suporte nunca era avisado).
+    const supportBody: Record<string, unknown> = {
+      from: 'Vigil Suporte <suporte@myvigil.co>',
+      to: [SUPPORT_EMAIL],
+      reply_to: ticket.userEmail,
+      subject: subjectLine,
+      html: `
+        <div style="font-family: Arial, sans-serif; font-size: 14px; color: #111827;">
+          <h2>${categoryEmoji} Novo ticket #${escapeHtml(ticketNumber)}</h2>
+          <p><strong>Usuário:</strong> ${escapeHtml(ticket.userName || '')} &lt;${escapeHtml(ticket.userEmail)}&gt;</p>
+          <p><strong>ID:</strong> ${escapeHtml(ticket.userId)} | <strong>Plano:</strong> ${escapeHtml(ticket.userPlan)}</p>
+          <p><strong>Categoria:</strong> ${escapeHtml(ticket.category)} | <strong>Prioridade:</strong> ${priorityEmoji} ${escapeHtml(ticket.priority)}</p>
+          <p><strong>Assunto:</strong> ${escapeHtml(ticket.subject)}</p>
+          <p><strong>Descrição:</strong></p>
+          <pre style="white-space: pre-wrap; font-family: inherit;">${escapeHtml(ticket.description)}</pre>
+          <p style="color:#6b7280; font-size:12px;">${escapeHtml(ticket.userAgent || '')}</p>
+        </div>`,
+    };
+    if (attachments.length > 0) {
+      supportBody.attachments = attachments;
+    }
+
+    const supportResponse = await sendViaResend(supportBody);
+    if (!supportResponse.ok) {
+      const error = await supportResponse.text();
+      console.error('Erro ao notificar suporte:', supportResponse.status, error);
+      throw new Error('Falha ao enviar email');
+    }
+
+    // 2) Confirmação "Ticket Recebido" para o usuário (falha aqui não deve
+    //    derrubar o ticket, que já chegou ao suporte).
+    const userBody: Record<string, unknown> = {
+      from: 'Vigil Suporte <suporte@myvigil.co>',
+      to: [ticket.userEmail],
+      subject: subjectLine,
+      html: emailHtml,
+    };
+    if (attachments.length > 0) {
+      userBody.attachments = attachments;
+    }
+    const resendResponse = await sendViaResend(userBody);
     if (!resendResponse.ok) {
       const error = await resendResponse.text();
-      console.error('Erro ao enviar email:', error);
-      throw new Error('Falha ao enviar email');
+      console.error('Erro ao enviar confirmação ao usuário:', resendResponse.status, error);
     }
 
     return new Response(

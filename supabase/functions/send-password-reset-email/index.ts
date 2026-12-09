@@ -10,6 +10,61 @@ interface PasswordResetRequest {
   redirectTo?: string;
 }
 
+function escapeHtml(value: string): string {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Origens permitidas como destino do link de recuperação. O link do e-mail
+ * aponta para uma dessas origens e carrega o token; se aceitássemos qualquer
+ * `redirectTo`, um atacante poderia pedir o reset de uma vítima apontando para
+ * o próprio domínio e roubar o token (account takeover).
+ * Para previews da Vercel, liste-as em ALLOWED_REDIRECT_ORIGINS (separadas por
+ * vírgula). NÃO use curinga *.vercel.app (qualquer pessoa cria um).
+ */
+function getAllowedOrigins(): string[] {
+  const origins = new Set<string>();
+  const add = (value?: string | null) => {
+    if (!value) return;
+    try {
+      origins.add(new URL(value.trim()).origin);
+    } catch { /* ignora valores inválidos */ }
+  };
+  add(APP_URL);
+  add(Deno.env.get('FRONTEND_URL'));
+  (Deno.env.get('ALLOWED_REDIRECT_ORIGINS') ?? '').split(',').forEach(add);
+  // Variante www/apex do domínio principal
+  try {
+    const u = new URL(APP_URL);
+    add(u.hostname.startsWith('www.')
+      ? `${u.protocol}//${u.hostname.slice(4)}`
+      : `${u.protocol}//www.${u.hostname}`);
+  } catch { /* ignora */ }
+  add('http://localhost:3000');
+  add('http://localhost:5173');
+  return [...origins];
+}
+
+function resolveBaseUrl(redirectTo?: string): string {
+  const fallback = new URL(APP_URL).origin;
+  if (!redirectTo) return fallback;
+  try {
+    const origin = new URL(redirectTo).origin;
+    return getAllowedOrigins().includes(origin) ? origin : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+// Rate limit best-effort por instância (evita e-mail bombing do mesmo endereço)
+const lastRequestByEmail = new Map<string, number>();
+const MIN_INTERVAL_MS = 60_000;
+
 /**
  * Gera o HTML do email de recuperação de senha
  */
@@ -18,7 +73,7 @@ function generatePasswordResetEmailHtml(
   resetLink: string,
   userName?: string
 ): string {
-  const displayName = userName || email.split('@')[0];
+  const displayName = escapeHtml(userName || email.split('@')[0]);
   
   return `
 <!DOCTYPE html>
@@ -181,43 +236,79 @@ serve(async (req) => {
       );
     }
 
-    const { email, userName, redirectTo }: PasswordResetRequest = await req.json();
+    const body: PasswordResetRequest = await req.json();
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const redirectTo = body.redirectTo;
 
-    if (!email) {
+    if (!email || email.length > 254 || !email.includes('@')) {
       return new Response(
         JSON.stringify({ error: 'Email é obrigatório' }),
-        { status: 400, headers: { 'Content-Type': 'application/json' } }
+        { status: 400, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' } }
       );
     }
 
-    // Gerar link de recuperação com tokens usando Supabase Admin
+    // Resposta idêntica exista o usuário ou não (evita enumeração de contas).
+    const genericOk = () => new Response(
+      JSON.stringify({ success: true, message: 'Se o e-mail existir, enviaremos o link.' }),
+      { status: 200, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' } }
+    );
+
+    // Rate limit best-effort: 1 envio por minuto por e-mail
+    const now = Date.now();
+    const last = lastRequestByEmail.get(email);
+    if (last && now - last < MIN_INTERVAL_MS) {
+      return genericOk();
+    }
+    lastRequestByEmail.set(email, now);
+    if (lastRequestByEmail.size > 5000) lastRequestByEmail.clear();
+
+    // Gerar token de recuperação com Supabase Admin
     const supabaseAdmin = createClient(
       Deno.env.get('SUPABASE_URL') ?? '',
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
     );
 
+    const baseUrl = resolveBaseUrl(redirectTo);
+
     const { data: linkData, error: linkError } = await supabaseAdmin.auth.admin.generateLink({
       type: 'recovery',
-      email: email,
-      options: {
-        redirectTo: redirectTo || APP_URL,
-      },
+      email,
+      options: { redirectTo: baseUrl },
     });
 
     if (linkError || !linkData) {
+      // Usuário inexistente não é erro do ponto de vista do cliente
+      const notFound = (linkError as any)?.status === 404
+        || (linkError as any)?.code === 'user_not_found'
+        || /not found|no user/i.test(linkError?.message ?? '');
+      if (notFound) {
+        lastRequestByEmail.delete(email);
+        return genericOk();
+      }
       console.error('Erro ao gerar link de recuperação:', linkError);
       throw new Error('Falha ao gerar link de recuperação');
     }
 
-    // O link gerado contém os tokens necessários
-    const resetLink = linkData.properties?.action_link || '';
+    // Link para o NOSSO app com token_hash (em vez do action_link do Supabase).
+    // O action_link é de uso único e é "consumido" por scanners de e-mail
+    // (Outlook SafeLinks, Gmail etc.), causando "link expirado". Com token_hash
+    // o token só é consumido quando o usuário clica em "Continuar" no app
+    // (verifyOtp).
+    const hashedToken = linkData.properties?.hashed_token;
 
-    if (!resetLink) {
+    if (!hashedToken) {
       throw new Error('Link de recuperação não foi gerado');
     }
 
+    const resetLink = `${baseUrl}/?token_hash=${encodeURIComponent(hashedToken)}&type=recovery`;
+
+    // Nome vem dos metadados do usuário, nunca do corpo da requisição
+    const meta = (linkData.user?.user_metadata ?? {}) as Record<string, unknown>;
+    const metaName = [meta.first_name, meta.last_name].filter(Boolean).join(' ').trim()
+      || (typeof meta.username === 'string' ? meta.username : '');
+
     // Gerar HTML do email
-    const emailHtml = generatePasswordResetEmailHtml(email, resetLink, userName);
+    const emailHtml = generatePasswordResetEmailHtml(email, resetLink, metaName || undefined);
 
     // Enviar email via Resend
     if (RESEND_API_KEY) {

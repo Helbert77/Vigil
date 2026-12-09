@@ -1,5 +1,5 @@
 import { supabase } from '../../integrations/supabase/client';
-import { AuthApiError, Session } from '@supabase/supabase-js';
+import { Session } from '@supabase/supabase-js';
 import { logger } from './Logger';
 
 /**
@@ -19,9 +19,13 @@ export async function getSessionSafe(): Promise<Session | null> {
   } catch (err: any) {
     const message = String(err?.message || 'Unknown error');
 
-    // Detecta erro de refresh token ausente/ inválido
+    // Detecta SOMENTE refresh token ausente/inválido/já usado. Antes, qualquer
+    // AuthApiError (ex.: 429 ou 5xx transitório) deslogava o usuário.
+    const code = String((err as any)?.code || '');
     const isInvalidRefreshToken =
-      err instanceof AuthApiError || message.includes('Invalid Refresh Token');
+      code === 'refresh_token_not_found' ||
+      code === 'refresh_token_already_used' ||
+      /invalid refresh token|refresh token not found|refresh_token_not_found|already used/i.test(message);
 
     if (isInvalidRefreshToken) {
       logger.warn('Sessão inválida: Refresh Token não encontrado. Limpando estado.', err, 'auth', 'getSessionSafe');

@@ -41,6 +41,7 @@ import { useToast } from '@/hooks/useToast';
 
 import Login from '@/pages/Login';
 import UpdatePassword from '@/pages/UpdatePassword';
+import ProfileLoadError from '@/components/common/ProfileLoadError';
 import FollowListModal from '@/components/profile/FollowListModal';
 import { UsersProvider } from '@/contexts/UsersContext';
 import SupportButton from '@/components/support/SupportButton';
@@ -83,7 +84,7 @@ import {
 
 
 const App: React.FC = () => {
-  const { session, user: appUser, loading: sessionLoading, refreshUser } = useSession();
+  const { session, user: appUser, loading: sessionLoading, refreshUser, profileError } = useSession();
   const { addToast } = useToast();
 
   // State for navigation and UI
@@ -377,7 +378,12 @@ const App: React.FC = () => {
       typeParam = savedParams.type;
     }
     
-    if (typeParam === 'recovery') {
+    // Fluxo novo: link do e-mail aponta para /?token_hash=...&type=recovery
+    // (validado por verifyOtp na própria página UpdatePassword)
+    const query = new URLSearchParams(window.location.search);
+    const isTokenHashRecovery = query.get('type') === 'recovery' && query.has('token_hash');
+
+    if (typeParam === 'recovery' || isTokenHashRecovery) {
       setCurrentPage('UpdatePassword');
     }
   }, []);
@@ -736,6 +742,11 @@ const App: React.FC = () => {
   if (sessionLoading) return <div className="min-h-screen flex items-center justify-center bg-light-bg dark:bg-dark-bg"><div className="animate-spin rounded-full h-16 w-16 border-b-2 border-primary"></div></div>;
 
   if (currentPage === 'UpdatePassword') return <><ToastContainer /><UpdatePassword /></>;
+  // Sessão válida, mas perfil não carregou: mostrar erro com ações em vez de
+  // devolver o usuário ao login sem explicação (parecia "login não funciona").
+  if (session && !appUser && profileError) {
+    return <><ToastContainer /><ProfileLoadError onRetry={refreshUser} onLogout={handleLogout} /></>;
+  }
   if (!session || !appUser) return <><ToastContainer /><Login /></>;
 
   const renderPage = () => {

@@ -31,6 +31,39 @@ const UpdatePassword: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
+  // Fluxo novo: o e-mail traz /?token_hash=...&type=recovery. O token só é
+  // consumido (verifyOtp) quando o usuário clica em "Continuar", assim scanners
+  // de e-mail que pré-abrem links não o invalidam.
+  const [pendingTokenHash, setPendingTokenHash] = useState<string | null>(() => {
+    const query = new URLSearchParams(window.location.search);
+    return query.get('type') === 'recovery' ? query.get('token_hash') : null;
+  });
+  const [verifying, setVerifying] = useState(false);
+
+  const handleVerifyToken = async () => {
+    if (!pendingTokenHash) return;
+    setVerifying(true);
+    setErrors([]);
+
+    const { error } = await supabase.auth.verifyOtp({
+      token_hash: pendingTokenHash,
+      type: 'recovery',
+    });
+
+    if (error) {
+      setErrors([t('password:verify.invalid')]);
+      addToast(t('password:toasts.linkExpired'), 'error');
+      setTimeout(() => {
+        window.location.href = '/';
+      }, 4000);
+    } else {
+      setPendingTokenHash(null);
+      // Remove o token da URL
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+    setVerifying(false);
+  };
+
   // Inicialização do componente
   useEffect(() => {
     // Marcar que estamos em fluxo de recuperação de senha
@@ -169,8 +202,14 @@ const UpdatePassword: React.FC = () => {
             delete (window as any).__isPasswordRecoveryFlow;
             console.log('🧹 [UPDATE_PASSWORD] Flag de recovery removida');
             
-            // Fazer logout para forçar novo login com nova senha
-            await supabase.auth.signOut({ scope: 'local' });
+            // Logout GLOBAL para revogar a sessão de recuperação (com scope 'local'
+            // o refresh token continuava válido no servidor); cai para local se a
+            // chamada de rede falhar.
+            try {
+              await supabase.auth.signOut();
+            } catch {
+              await supabase.auth.signOut({ scope: 'local' });
+            }
             
             // Limpar o hash de recovery da URL
             window.history.replaceState({}, document.title, window.location.pathname);
@@ -229,6 +268,29 @@ const UpdatePassword: React.FC = () => {
     
     setLoading(false);
   };
+
+  // Etapa de confirmação do link (token_hash) antes de mostrar o formulário
+  if (pendingTokenHash) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-light-bg dark:bg-dark-bg p-4">
+        <div className="w-full max-w-md p-8 space-y-6 bg-light-card dark:bg-dark-card rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 text-center">
+          <h1 className="text-xl md:text-2xl font-bold text-gray-900 dark:text-white">{t('password:verify.title')}</h1>
+          <p className="text-gray-600 dark:text-gray-400">{t('password:verify.description')}</p>
+          {errors.length > 0 && (
+            <p className="text-sm text-red-600 dark:text-red-400">{errors[0]}</p>
+          )}
+          <button
+            type="button"
+            onClick={handleVerifyToken}
+            disabled={verifying}
+            className="w-full flex justify-center py-3 px-4 border border-transparent rounded-lg shadow-sm text-sm font-medium text-white bg-primary hover:bg-primary-dark focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-200"
+          >
+            {verifying ? t('password:verify.verifying') : t('password:verify.button')}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-light-bg dark:bg-dark-bg p-4">

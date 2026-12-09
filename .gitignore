@@ -27,3 +27,6 @@ dist-ssr
 .env
 .env.*
 !.env.example
+
+# Cursor MCP config (contém tokens)
+.cursor/mcp.json
